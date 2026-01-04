@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Real time face recognition</title>
+<style>
+body {
+    font-family: Arial, sans-serif;
+    max-width: 800px;
+    margin: 50px auto;
+    padding: 20px;
+}
+.container {
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+.video-container {
+    flex: 1;
+    min-width: 300px;
+}
+video, img {
+    width: 100%;
+    max-width: 320px;
+    border: 3px solid #000000;
+    border-radius: 8px;
+}
+canvas {
+    display: none;
+}
+button {
+    padding: 10px 20px;
+    margin: 10px 5px;
+    font-size: 16px;
+    cursor: pointer;
+    border: none;
+    border-radius: 5px;
+    background-color: #007bff;
+    color: white;
+}
+button:disabled {
+    background-color: #ccc;
+    cursor: not-allowed;
+}
+button.stop {
+    background-color: #dc3545;
+}
+.stats {
+    margin-top: 10px;
+    font-size: 14px;
+    color: #666;
+}
+</style>
+</head>
+<body>
+<h1>Real time face recognition</h1>
+
+<div>
+    <button id="start-button">Start Camera</button>
+    <button id="stop-button" class="stop" disabled>Stop Camera</button>
+</div>
+
+<div class="stats">
+    <span id="fps">FPS: 0</span> |
+    <span id="status">Status: Ready</span>
+</div>
+
+<div class="container">
+    <div class="video-container">
+        <h2>Your webcam</h2>
+        <video id="video" autoplay playsinline>Video stream not available.</video>
+    </div>
+
+    <div class="video-container">
+        <h2>Recognized faces</h2>
+        <img id="photo" src="" alt="Waiting for webcam"/>
+    </div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const width = 320;
+let height = 0;
+let streaming = false;
+let stream = null;
+let intervalId = null;
+let frameCount = 0;
+let lastTime = Date.now();
+
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const photo = document.getElementById("photo");
+const startButton = document.getElementById("start-button");
+const stopButton = document.getElementById("stop-button");
+const fpsDisplay = document.getElementById("fps");
+const statusDisplay = document.getElementById("status");
+
+// Fix canvas resize when camera starts playing
+video.addEventListener("canplay", () => {
+    if (!streaming) {
+        height = video.videoHeight / (video.videoWidth / width);
+        if (isNaN(height)) height = width / (4 / 3);
+
+        video.setAttribute("width", width);
+        video.setAttribute("height", height);
+        canvas.setAttribute("width", width);
+        canvas.setAttribute("height", height);
+
+        streaming = true;
+    }
+});
+
+startButton.addEventListener("click", async () => {
+    try {
+        statusDisplay.textContent = "Status: Detecting cameras...";
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter(d => d.kind === "videoinput");
+        const camo = cameras.find(c => c.label.toLowerCase().includes("camo"));
+
+        if (!camo) {
+            alert("Camo camera not found! Make sure Camo Studio is running on your computer.");
+            statusDisplay.textContent = "Status: Camo not found";
+            return;
+        }
+
+        statusDisplay.textContent = "Status: Starting Camo camera...";
+
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: camo.deviceId } },
+            audio: false,
+        });
+
+        video.srcObject = stream;
+        startButton.disabled = true;
+        stopButton.disabled = false;
+        statusDisplay.textContent = "Status: Running";
+
+        intervalId = setInterval(captureAndSend, 100);
+        setInterval(updateFPS, 1000);
+
+    } catch (err) {
+        console.error(err);
+        alert("Could not access camera: " + err.message);
+        statusDisplay.textContent = "Status: Error - " + err.message;
+    }
+});
+
+stopButton.addEventListener("click", () => {
+    if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        video.srcObject = null;
+    }
+
+    if (intervalId) clearInterval(intervalId);
+
+    streaming = false;
+    stream = null;
+    intervalId = null;
+    photo.src = "";
+    startButton.disabled = false;
+    stopButton.disabled = true;
+    statusDisplay.textContent = "Status: Stopped";
+    fpsDisplay.textContent = "FPS: 0";
+});
+
+async function captureAndSend() {
+    if (!streaming || !stream) return;
+
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(video, 0, 0, width, height);
+
+    canvas.toBlob(async (blob) => {
+        if (!blob) return;
+        try {
+            const formData = new FormData();
+            formData.append("frame", blob, "frame.jpg");
+
+            const res = await fetch("/process", {
+                method: "POST",
+                body: formData,
+            });
+
+            if (res.ok) {
+                const processedBlob = await res.blob();
+                const url = URL.createObjectURL(processedBlob);
+
+                if (photo.src) URL.revokeObjectURL(photo.src);
+                photo.src = url;
+                frameCount++;
+            } else {
+                statusDisplay.textContent = "Status: Server error " + res.status;
+            }
+        } catch (e) {
+            statusDisplay.textContent = "Status: Connection error";
+        }
+    }, "image/jpeg", 0.85);
+}
+
+function updateFPS() {
+    const now = Date.now();
+    const elapsed = (now - lastTime) / 1000;
+    fpsDisplay.textContent = "FPS: " + (frameCount / elapsed).toFixed(1);
+    frameCount = 0;
+    lastTime = now;
+}
+</script>
+</body>
+</html>
